@@ -5,8 +5,11 @@ import { runJava } from "../executors/javaExecutor.js";
 import { runCpp } from "../executors/cppExecutor.js";
 import { runC } from "../executors/cExecutor.js";
 
-// Duplicate the connection so the worker gets its own dedicated blocking socket
 const workerConnection = redisConnection.duplicate();
+
+const RENDER_RESULT_URL = process.env.RENDER_RESULT_URL;
+// उदा. https://<तुमचा-render-backend>.onrender.com/api/compile/internal-result
+const WORKER_SECRET = process.env.WORKER_SECRET || "";
 
 const codeWorker = new Worker(
     "codeExecution",
@@ -18,8 +21,7 @@ const codeWorker = new Worker(
             input
         } = job.data;
 
-        console.log("🚀 Worker received:");
-        console.log({
+        console.log("🚀 Worker received:", {
             language,
             roomId,
             input
@@ -38,7 +40,11 @@ const codeWorker = new Worker(
                 result = await runC(code, input || "");
                 break;
             default:
-                throw new Error("Unsupported language");
+                return {
+                    success: false,
+                    error: "Unsupported language",
+                    roomId,
+                };
         }
 
         return {
@@ -51,24 +57,32 @@ const codeWorker = new Worker(
     }
 );
 
-codeWorker.on("completed", (job, result) => {
+codeWorker.on("completed", async (job, result) => {
     const { success, output, error, roomId } = result;
 
-    if (!global.io) {
-        console.error("Worker cannot find the global instance!");
+    if (!RENDER_RESULT_URL) {
+        console.error("RENDER_RESULT_URL set नाही!");
         return;
     }
 
-    if (success) {
-        global.io.to(roomId).emit("codeOutput", {
-            success: true,
-            output,
+    try {
+        const response = await fetch(RENDER_RESULT_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                roomId,
+                success,
+                output,
+                error,
+                secret: WORKER_SECRET,
+            }),
         });
-    } else {
-        global.io.to(roomId).emit("codeOutput", {
-            success: false,
-            error,
-        });
+
+        if (!response.ok) {
+            console.error("Render callback failed with status:", response.status);
+        }
+    } catch (err) {
+        console.error("Failed to send result to Render:", err.message);
     }
 });
 
@@ -77,6 +91,87 @@ codeWorker.on("error", (err) => {
 });
 
 export default codeWorker;
+
+
+// import { Worker } from "bullmq";
+// import redisConnection from "../config/redis.js";
+
+// import { runJava } from "../executors/javaExecutor.js";
+// import { runCpp } from "../executors/cppExecutor.js";
+// import { runC } from "../executors/cExecutor.js";
+
+// // Duplicate the connection so the worker gets its own dedicated blocking socket
+// const workerConnection = redisConnection.duplicate();
+
+// const codeWorker = new Worker(
+//     "codeExecution",
+//     async (job) => {
+//         const {
+//             code,
+//             language,
+//             roomId,
+//             input
+//         } = job.data;
+
+//         console.log("🚀 Worker received:");
+//         console.log({
+//             language,
+//             roomId,
+//             input
+//         });
+
+//         let result;
+
+//         switch (language) {
+//             case "java":
+//                 result = await runJava(code, input || "");
+//                 break;
+//             case "cpp":
+//                 result = await runCpp(code, input || "");
+//                 break;
+//             case "c":
+//                 result = await runC(code, input || "");
+//                 break;
+//             default:
+//                 throw new Error("Unsupported language");
+//         }
+
+//         return {
+//             ...result,
+//             roomId,
+//         };
+//     },
+//     {
+//         connection: workerConnection,
+//     }
+// );
+
+// codeWorker.on("completed", (job, result) => {
+//     const { success, output, error, roomId } = result;
+
+//     if (!global.io) {
+//         console.error("Worker cannot find the global instance!");
+//         return;
+//     }
+
+//     if (success) {
+//         global.io.to(roomId).emit("codeOutput", {
+//             success: true,
+//             output,
+//         });
+//     } else {
+//         global.io.to(roomId).emit("codeOutput", {
+//             success: false,
+//             error,
+//         });
+//     }
+// });
+
+// codeWorker.on("error", (err) => {
+//     console.error("Worker encountered a Redis error:", err.message);
+// });
+
+// export default codeWorker;
 
 
 // // import { Worker } from "bullmq";
